@@ -123,7 +123,6 @@ func TestCmdBackendRead(t *testing.T) {
 
 func TestCmdBackendEmptyClipboard(t *testing.T) {
 	wl := pasteCommands["wl-paste"].emptyHints
-	xclip := pasteCommands["xclip"].emptyHints
 	tests := []struct {
 		name   string
 		script string
@@ -134,8 +133,10 @@ func TestCmdBackendEmptyClipboard(t *testing.T) {
 		{"wl-paste image only", `echo "No suitable type of content copied" >&2; exit 1`, wl},
 		{"wl-paste image only (2.2)", `echo 'Clipboard content is not available as requested type "text"' >&2; echo 'Use "wl-paste --list-types" to view available types.' >&2; exit 1`, wl},
 		{"wl-paste inferred type", `echo 'Clipboard content is not available as inferred output type "text"' >&2; exit 1`, wl},
-		{"xclip", `echo "Error: target STRING not available" >&2; exit 1`, xclip},
-		{"xclip utf8", `echo "Error: target UTF8_STRING not available" >&2; exit 1`, xclip},
+		{"xclip", `echo "Error: target STRING not available" >&2; exit 1`, nil},
+		{"xclip utf8", `echo "Error: target UTF8_STRING not available" >&2; exit 1`, nil},
+		{"xclip text/plain", `echo "Error: target text/plain not available" >&2; exit 1`, nil},
+		{"xclip TEXT", `echo "Error: target TEXT not available" >&2; exit 1`, nil},
 		{"pbpaste", `exit 0`, nil},
 	}
 	for _, tt := range tests {
@@ -155,9 +156,10 @@ func TestPasteCmdEmptyClipboard(t *testing.T) {
 	// What the --paste-cmd examples in the readme print when nothing is
 	// highlighted or buffered yet.
 	for _, msg := range []string{
-		"Error: target STRING not available", // xclip -selection primary -o
-		"Nothing is copied",                  // wl-paste --primary
-		"no buffers",                         // tmux show-buffer
+		"Error: target STRING not available",     // xclip -selection primary -o
+		"Error: target text/plain not available", // xclip -t text/plain -o
+		"Nothing is copied",                      // wl-paste --primary
+		"no buffers",                             // tmux show-buffer
 	} {
 		got, err := newShellBackend(`echo "` + msg + `" >&2; exit 1`).Read(context.Background())
 		if err != nil {
@@ -168,9 +170,14 @@ func TestPasteCmdEmptyClipboard(t *testing.T) {
 		}
 	}
 
-	_, err := newShellBackend(`echo "no server running on /tmp/tmux-1000/default" >&2; exit 1`).Read(context.Background())
-	if err == nil {
-		t.Error("a real failure of the paste command was taken for an empty clipboard")
+	for _, msg := range []string{
+		"no server running on /tmp/tmux-1000/default",
+		"service is not available",
+	} {
+		_, err := newShellBackend(`echo "` + msg + `" >&2; exit 1`).Read(context.Background())
+		if err == nil {
+			t.Errorf("%q was taken for an empty clipboard", msg)
+		}
 	}
 }
 
