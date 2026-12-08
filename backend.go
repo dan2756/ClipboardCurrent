@@ -96,11 +96,15 @@ func (b *cmdBackend) Read(ctx context.Context) ([]byte, error) {
 	// (a --paste-cmd runs its tool as a child of sh), not just the command.
 	killGroupOnCancel(cmd)
 	// Something that left the process group may still hold the output
-	// pipes open; stop waiting for it shortly after.
+	// pipes open; stop waiting for it shortly after. The command has
+	// already exited by then, so the bytes copied so far are its output.
 	cmd.WaitDelay = time.Second
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if errors.Is(err, exec.ErrWaitDelay) {
+			return stdout.Bytes(), nil
 		}
 		msg := firstLine(stderr.String())
 		if b.meansEmpty(msg) {

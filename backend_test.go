@@ -3,7 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -178,6 +182,34 @@ func TestPasteCmdEmptyClipboard(t *testing.T) {
 		if err == nil {
 			t.Errorf("%q was taken for an empty clipboard", msg)
 		}
+	}
+}
+
+func TestPasteCmdKeepsOutputWhenChildHoldsPipe(t *testing.T) {
+	// The shell prints the clipboard and exits, but the sleep it
+	// backgrounded still has stderr open. os/exec then hits WaitDelay
+	// instead of seeing EOF. That is not a failed read: the text the
+	// shell already wrote is the clipboard.
+	pidfile := filepath.Join(t.TempDir(), "pid")
+	script := "printf 'clipboard-data'; sleep 60 >/dev/null & echo $! > '" + pidfile + "'"
+	t.Cleanup(func() {
+		b, err := os.ReadFile(pidfile)
+		if err != nil {
+			return
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		if err != nil {
+			return
+		}
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	})
+
+	got, err := newShellBackend(script).Read(context.Background())
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if string(got) != "clipboard-data" {
+		t.Errorf("Read = %q, want clipboard-data", got)
 	}
 }
 
