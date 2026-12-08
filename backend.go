@@ -50,8 +50,9 @@ var pasteCommands = map[string]pasteCommand{
 	},
 	"xclip": {
 		argv: []string{"xclip", "-selection", "clipboard", "-o"},
-		// "Error: target STRING not available" and the UTF8_STRING variant.
-		emptyHints: []string{"target string not available", "target utf8_string not available"},
+		// "Error: target <type> not available" for every type xclip was
+		// asked for (STRING, UTF8_STRING, text/plain, ...). Matched in
+		// meansEmpty; the type name is not fixed.
 	},
 	"xsel": {argv: []string{"xsel", "--clipboard", "--output"}},
 }
@@ -117,6 +118,12 @@ func (b *cmdBackend) Read(ctx context.Context) ([]byte, error) {
 // says that the clipboard is empty.
 func (b *cmdBackend) meansEmpty(msg string) bool {
 	msg = strings.ToLower(msg)
+	// xclip: "Error: target STRING not available", and the same sentence
+	// for UTF8_STRING, text/plain, TEXT, or any other target. The
+	// selection has nothing of that type.
+	if strings.Contains(msg, "target ") && strings.Contains(msg, " not available") {
+		return true
+	}
 	for _, hint := range b.emptyHints {
 		if strings.Contains(msg, hint) {
 			return true
