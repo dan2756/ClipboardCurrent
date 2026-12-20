@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -201,7 +200,9 @@ func TestPasteCmdKeepsOutputWhenChildHoldsPipe(t *testing.T) {
 		if err != nil {
 			return
 		}
-		_ = syscall.Kill(pid, syscall.SIGKILL)
+		if p, err := os.FindProcess(pid); err == nil {
+			_ = p.Kill()
+		}
 	})
 
 	got, err := newShellBackend(script).Read(context.Background())
