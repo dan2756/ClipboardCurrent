@@ -242,3 +242,136 @@ func TestCmdBackendKilledOnTimeout(t *testing.T) {
 		t.Errorf("Read took %v after its deadline", elapsed)
 	}
 }
+
+func TestPickXclipTextTarget(t *testing.T) {
+	tests := []struct {
+		list string
+		want string
+	}{
+		{"TARGETS\nUTF8_STRING\nSTRING\n", "UTF8_STRING"},
+		{"TARGETS\nSTRING\n", "STRING"},
+		{"TARGETS\ntext/plain;charset=utf-8\n", "text/plain;charset=utf-8"},
+		{"TARGETS\ntext/plain;charset=UTF-8\n", "text/plain;charset=UTF-8"},
+		{"TARGETS\ntext/plain\n", "text/plain"},
+		{"TARGETS\nTEXT\n", "TEXT"},
+		{"TARGETS\nimage/png\n", ""},
+		{"TARGETS\n", ""},
+		{"", ""},
+	}
+	for _, tt := range tests {
+		if got := pickXclipTextTarget([]byte(tt.list)); got != tt.want {
+			t.Errorf("pickXclipTextTarget(%q) = %q, want %q", tt.list, got, tt.want)
+		}
+	}
+}
+
+// installFakeXclip puts an xclip stub first on PATH. The stub records
+// each invocation and serves the clipboard shapes the real tool sees.
+func installFakeXclip(t *testing.T, body string) string {
+	t.Helper()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "invocations")
+	script := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$*\" >> '" + log + "'\n" +
+		body
+	path := filepath.Join(dir, "xclip")
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return log
+}
+
+func TestXclipReadsTextPlainOnlyClipboard(t *testing.T) {
+	log := installFakeXclip(t, `
+target=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-t) target="$2"; shift 2 ;;
+		*) shift ;;
+	esac
+done
+case "$target" in
+	TARGETS) printf 'TARGETS\ntext/plain\n' ;;
+	text/plain) printf 'plain-only-text' ;;
+	*) echo "Error: target STRING not available" >&2; exit 1 ;;
+esac
+`)
+	got, err := newCmdBackend("xclip").Read(context.Background())
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if string(got) != "plain-only-text" {
+		t.Errorf("Read = %q, want the text/plain clip", got)
+	}
+	inv, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(inv), "-t TARGETS") || !strings.Contains(string(inv), "-t text/plain") {
+		t.Errorf("xclip invocations =\n%s\nwant TARGETS then text/plain", inv)
+	}
+}
+
+func TestXclipDefaultTextDoesNotListTargets(t *testing.T) {
+	log := installFakeXclip(t, `
+for arg in "$@"; do
+	if [ "$arg" = "-t" ]; then
+		echo "Error: target TARGETS not available" >&2
+		exit 1
+	fi
+done
+printf 'utf8-text'
+`)
+	got, err := newCmdBackend("xclip").Read(context.Background())
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if string(got) != "utf8-text" {
+		t.Errorf("Read = %q, want utf8-text", got)
+	}
+	inv, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(inv), "-t") {
+		t.Errorf("default text should be one xclip -o, got:\n%s", inv)
+	}
+}
+
+func TestXclipImageOnlyClipboardIsEmpty(t *testing.T) {
+	installFakeXclip(t, `
+target=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-t) target="$2"; shift 2 ;;
+		*) shift ;;
+	esac
+done
+case "$target" in
+	TARGETS) printf 'TARGETS\nimage/png\n' ;;
+	*) echo "Error: target STRING not available" >&2; exit 1 ;;
+esac
+`)
+	got, err := newCmdBackend("xclip").Read(context.Background())
+	if err != nil {
+		t.Fatalf("image-only clipboard reported as error: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("Read = %q, want nothing", got)
+	}
+}
+
+func TestXclipEmptyClipboardStaysEmpty(t *testing.T) {
+	installFakeXclip(t, `
+echo "Error: target STRING not available" >&2
+exit 1
+`)
+	got, err := newCmdBackend("xclip").Read(context.Background())
+	if err != nil {
+		t.Fatalf("empty clipboard reported as error: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("Read = %q, want nothing", got)
+	}
+}

@@ -49,6 +49,9 @@ var pasteCommands = map[string]pasteCommand{
 		},
 	},
 	"xclip": {
+		// Default -o asks for UTF8_STRING, then STRING. That misses a
+		// clipboard that only offers text/plain. xclipBackend retries
+		// those targets; see readXclip.
 		argv: []string{"xclip", "-selection", "clipboard", "-o"},
 		// "Error: target <type> not available" for every type xclip was
 		// asked for (STRING, UTF8_STRING, text/plain, ...). Matched in
@@ -67,9 +70,84 @@ type cmdBackend struct {
 	emptyHints []string
 }
 
-func newCmdBackend(name string) *cmdBackend {
+func newCmdBackend(name string) Backend {
+	if name == "xclip" {
+		return xclipBackend{}
+	}
 	pc := pasteCommands[name]
 	return &cmdBackend{name: name, argv: pc.argv, emptyHints: pc.emptyHints}
+}
+
+// xclipBackend reads the X11 clipboard. A plain "xclip -o" asks for
+// UTF8_STRING and then STRING; owners that only advertise text/plain
+// (or text/plain;charset=utf-8) answer "target STRING not available"
+// even though the text is there. After that miss, TARGETS is listed
+// and a remaining text target is requested explicitly.
+type xclipBackend struct{}
+
+func (xclipBackend) Name() string { return "xclip" }
+
+func (xclipBackend) Read(ctx context.Context) ([]byte, error) {
+	data, err := readXclip(ctx, "")
+	if err == nil || !errors.Is(err, errEmptyClipboard) {
+		return data, err
+	}
+	targets, err := readXclip(ctx, "TARGETS")
+	if err != nil {
+		if errors.Is(err, errEmptyClipboard) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	target := pickXclipTextTarget(targets)
+	if target == "" {
+		return nil, nil
+	}
+	data, err = readXclip(ctx, target)
+	if errors.Is(err, errEmptyClipboard) {
+		return nil, nil
+	}
+	return data, err
+}
+
+func readXclip(ctx context.Context, target string) ([]byte, error) {
+	argv := []string{"xclip", "-selection", "clipboard", "-o"}
+	if target != "" {
+		argv = append(argv, "-t", target)
+	}
+	b := &cmdBackend{name: "xclip", argv: argv}
+	return b.run(ctx)
+}
+
+// xclipTextTargets are tried in order when the default xclip request
+// finds no text. UTF8_STRING and STRING are included in case the
+// default request failed for another empty-looking reason and TARGETS
+// still lists them.
+var xclipTextTargets = []string{
+	"UTF8_STRING",
+	"text/plain;charset=utf-8",
+	"text/plain",
+	"STRING",
+	"TEXT",
+}
+
+// pickXclipTextTarget returns the best text target named in xclip's
+// TARGETS listing, or "" if the clipboard has no text type.
+func pickXclipTextTarget(list []byte) string {
+	available := make(map[string]string)
+	for _, line := range strings.Split(string(list), "\n") {
+		name := strings.TrimSpace(line)
+		if name == "" {
+			continue
+		}
+		available[strings.ToLower(name)] = name
+	}
+	for _, want := range xclipTextTargets {
+		if got, ok := available[strings.ToLower(want)]; ok {
+			return got
+		}
+	}
+	return ""
 }
 
 // newShellBackend reads the clipboard with a user-supplied shell command
@@ -88,6 +166,20 @@ func newShellBackend(command string) *cmdBackend {
 func (b *cmdBackend) Name() string { return b.name }
 
 func (b *cmdBackend) Read(ctx context.Context) ([]byte, error) {
+	data, err := b.run(ctx)
+	if errors.Is(err, errEmptyClipboard) {
+		return nil, nil
+	}
+	return data, err
+}
+
+// errEmptyClipboard is a failed paste whose message means there is
+// nothing to read. cmdBackend.Read turns that into empty data; xclip
+// looks at TARGETS first, because the default request can miss text
+// that is only offered under another target.
+var errEmptyClipboard = errors.New("empty clipboard")
+
+func (b *cmdBackend) run(ctx context.Context) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, b.argv[0], b.argv[1:]...)
 	cmd.Stdout = &stdout
@@ -108,7 +200,10 @@ func (b *cmdBackend) Read(ctx context.Context) ([]byte, error) {
 		}
 		msg := firstLine(stderr.String())
 		if b.meansEmpty(msg) {
-			return nil, nil
+			if msg != "" {
+				return nil, fmt.Errorf("%w: %s", errEmptyClipboard, msg)
+			}
+			return nil, errEmptyClipboard
 		}
 		if msg != "" {
 			return nil, fmt.Errorf("%s: %s", b.name, msg)
