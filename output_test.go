@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -179,5 +180,36 @@ func TestExecCommandIgnoringStdin(t *testing.T) {
 	}
 	if r.stderr != "" {
 		t.Errorf("unexpected stderr: %s", r.stderr)
+	}
+}
+
+func TestExecWaitDelayIsNotAFailure(t *testing.T) {
+	// The shell prints and exits, but the sleep it backgrounded still
+	// holds stderr. WaitDelay then fires even though the command ran.
+	pidfile := filepath.Join(t.TempDir(), "pid")
+	cmd := "echo ran; sleep 30 >/dev/null & echo $! > '" + pidfile + "'"
+	t.Cleanup(func() {
+		b, err := os.ReadFile(pidfile)
+		if err != nil {
+			return
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		if err != nil {
+			return
+		}
+		if p, err := os.FindProcess(pid); err == nil {
+			_ = p.Kill()
+		}
+	})
+
+	r := watch(t, config{exec: cmd, includeCurrent: true}, states("clip"))
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	if r.stdout != "ran\n" {
+		t.Errorf("stdout = %q, want the command output", r.stdout)
+	}
+	if r.stderr != "" {
+		t.Errorf("stderr = %q, want nothing for a command that finished", r.stderr)
 	}
 }

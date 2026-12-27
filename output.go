@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -123,7 +124,8 @@ func (s *execSink) emit(ctx context.Context, c clip) error {
 	// A failing command is reported but does not stop the watch: the next
 	// clip may well succeed. Being stopped is not a failure of the command,
 	// and neither is SIGPIPE from the reader of stdout going away
-	// ("clipwatch --exec cat | head").
+	// ("clipwatch --exec cat | head"). WaitDelay after a successful exit
+	// means a child still holds stdout or stderr; the command itself ran.
 	if err := cmd.Start(); err != nil {
 		if ctx.Err() == nil {
 			fmt.Fprintf(s.stderr, "clipwatch: --exec: %v\n", err)
@@ -132,7 +134,7 @@ func (s *execSink) emit(ctx context.Context, c clip) error {
 	}
 	// Setpgid made this process the group leader, so its pid is the group id.
 	pid := cmd.Process.Pid
-	if err := cmd.Wait(); err != nil && ctx.Err() == nil && !stdoutClosedUnder(s.stdout, err) {
+	if err := cmd.Wait(); err != nil && ctx.Err() == nil && !errors.Is(err, exec.ErrWaitDelay) && !stdoutClosedUnder(s.stdout, err) {
 		fmt.Fprintf(s.stderr, "clipwatch: --exec: %v\n", err)
 	}
 	if ctx.Err() != nil {
