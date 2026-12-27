@@ -103,7 +103,8 @@ With `--backend auto` (the default) clipwatch picks:
 1. `pbpaste` on macOS;
 2. `wl-paste --no-newline --type text` when `WAYLAND_DISPLAY` is set;
 3. `xclip -selection clipboard -o`, then `xsel --clipboard --output`, when
-   `DISPLAY` is set.
+   `DISPLAY` is set. If that xclip request finds no text, clipwatch asks
+   for another text target such as `text/plain`.
 
 If nothing fits, it exits with an error that says what it looked for.
 `--backend NAME` skips detection and uses that tool.
@@ -223,6 +224,8 @@ rather than waiting for a fourth copy to fail with a broken pipe.
 - **Changes between polls are lost.** If you copy two things within one
   interval, only the second is seen. Lower `--interval` if that matters;
   each poll is one short-lived process, so 100–250ms is still cheap.
+  An xclip poll that misses the default text targets runs xclip again
+  to list TARGETS and read a remaining text type.
 - **Sensitive data.** clipwatch sees everything you copy, passwords
   included. Password managers usually clear the clipboard after a while, but
   a log written by clipwatch keeps it. Use `--filter` to log only what you
